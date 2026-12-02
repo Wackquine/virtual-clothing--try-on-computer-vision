@@ -1,0 +1,13 @@
+# Downloaded COCO annotations and images
+data/annotations/
+data/coco_subset/images/
+
+# Generated person crops (keep the train/val JSON manifests)
+data/processed/images/
+
+# Trained model checkpoints
+model/*.pth
+
+# Python cache files
+__pycache__/
+*.py[cod]
