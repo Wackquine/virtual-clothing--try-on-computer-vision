@@ -4,9 +4,11 @@ from pathlib import Path
 
 import cv2
 import mediapipe as mp
+import numpy as np
 import torch
 
 from model.model import KeypointModel, normalize_image
+from core.renderer import load_garment, overlay_garment
 
 
 def main() -> None:
@@ -16,6 +18,7 @@ def main() -> None:
         raise FileNotFoundError(
             f"Trained model not found: {model_path}. Run python -m model.train first."
         )
+    garment = load_garment(project_dir / "assets" / "shirt.png")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = KeypointModel().to(device)
@@ -71,8 +74,14 @@ def main() -> None:
                 )
                 image_tensor = normalize_image(image_tensor).unsqueeze(0).to(device)
 
-                with torch.no_grad():
+                with torch.inference_mode():
                     points = model(image_tensor)[0].cpu().numpy().reshape(4, 2)
+
+                pixel_points = np.column_stack((
+                    x + points[:, 0] * box_width,
+                    y + points[:, 1] * box_height,
+                ))
+                frame = overlay_garment(frame, garment, pixel_points)
 
                 cv2.rectangle(
                     frame,
@@ -82,10 +91,7 @@ def main() -> None:
                     2,
                 )
                 for (point_x, point_y), label in zip(points, labels):
-                    position = (
-                        int(x + point_x * box_width),
-                        int(y + point_y * box_height),
-                    )
+                    position = (int(point_x), int(point_y))
                     cv2.circle(frame, position, 6, (0, 255, 0), -1)
                     cv2.putText(
                         frame,
