@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import cv2
+import mediapipe as mp
 import torch
 
 from model.model import KeypointModel, normalize_image
@@ -21,14 +22,17 @@ def main() -> None:
     model.load_state_dict(torch.load(model_path, map_location=device))
     model.eval()
 
-    person_detector = cv2.HOGDescriptor()
-    person_detector.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-
     camera = cv2.VideoCapture(0)
     if not camera.isOpened():
         raise RuntimeError("Could not open the webcam.")
 
     labels = ("Left shoulder", "Right shoulder", "Left hip", "Right hip")
+    pose = mp.solutions.pose.Pose(
+        static_image_mode=False,
+        model_complexity=1,
+        min_detection_confidence=0.6,
+        min_tracking_confidence=0.6,
+    )
 
     try:
         while True:
@@ -36,18 +40,27 @@ def main() -> None:
             if not success:
                 raise RuntimeError("Could not read a frame from the webcam.")
 
-            boxes, _ = person_detector.detectMultiScale(
-                frame,
-                winStride=(8, 8),
-                padding=(8, 8),
-                scale=1.05,
-            )
+            pose_result = pose.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            if pose_result.pose_landmarks:
+                height, width = frame.shape[:2]
+                landmarks = pose_result.pose_landmarks.landmark
+                selected = [landmarks[index] for index in (11, 12, 23, 24)]
+                if not all(point.visibility >= 0.6 for point in selected):
+                    selected = []
 
-            if len(boxes) > 0:
-                x, y, box_width, box_height = max(
-                    boxes, key=lambda box: box[2] * box[3]
-                )
-                person_crop = frame[y:y + box_height, x:x + box_width]
+            else:
+                selected = []
+
+            if selected:
+                xs = [point.x * width for point in selected]
+                ys = [point.y * height for point in selected]
+                x = max(0, int(min(xs) - width * 0.12))
+                y = max(0, int(min(ys) - height * 0.12))
+                x2 = min(width, int(max(xs) + width * 0.12))
+                y2 = min(height, int(max(ys) + height * 0.12))
+                box_width = x2 - x
+                box_height = y2 - y
+                person_crop = frame[y:y2, x:x2]
                 resized = cv2.resize(person_crop, (256, 256))
                 rgb_image = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
                 image_tensor = (
@@ -99,6 +112,7 @@ def main() -> None:
                 break
     finally:
         camera.release()
+        pose.close()
         cv2.destroyAllWindows()
 
 

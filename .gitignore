@@ -11,3 +11,6 @@ model/*.pth
 # Python cache files
 __pycache__/
 *.py[cod]
+
+.venv/
+.venv-legacy/
