@@ -5,7 +5,6 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
-from torchvision.transforms import ColorJitter
 
 from core.body_proportions import calculate_body_proportions
 from core.fit_classifier import classify_fit
@@ -23,6 +22,7 @@ default_image = project / "data/processed/images_testing/camera/val/testing_show
 
 output_file = project / "pipeline_output.jpg"
 names = ["Left shoulder", "Right shoulder", "Left hip", "Right hip"]
+face_cascade_file = project / "data" / "haarcascade_frontalface_default.xml"
 
 
 def show(title, image):
@@ -80,17 +80,6 @@ def draw_fit_status(image, shirt_size, fit):
     return image
 
 
-def tensor_to_image(image_tensor):
-    image = image_tensor.detach().clamp(0, 1).permute(1, 2, 0).numpy()
-    return cv2.cvtColor((image * 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
-
-
-def denormalize_image(image_tensor):
-    mean = image_tensor.new_tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
-    std = image_tensor.new_tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
-    return image_tensor * std + mean
-
-
 image_file = Path(sys.argv[1]) if len(sys.argv) > 1 else default_image
 image = cv2.imread(str(image_file))
 if image is None:
@@ -100,54 +89,79 @@ if not model_file.exists():
 if not garment_file.exists():
     raise FileNotFoundError("Shirt PNG not found")
 
+face_detector = cv2.CascadeClassifier(str(face_cascade_file))
+if face_detector.empty():
+    raise RuntimeError("Face detector could not be loaded")
+
 #1
 show("1. Input image", image)
 
+#2: Preprocess only the image used for face detection.
+gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+gray = clahe.apply(gray)
+show("2. Grayscale + CLAHE", gray)
 
-#3
-small = cv2.resize(image, (224, 224), interpolation=cv2.INTER_AREA)
-show("2. Resized image", small)
+faces = face_detector.detectMultiScale(gray, 1.3, 5)
+if len(faces) == 0:
+    raise ValueError("No face detected; cannot create the body crop")
 
-#4: Augmentation is used during training, not during inference.
+#3: Use the largest face to create the body crop.
+x, y, face_width, face_height = max(faces, key=lambda box: box[2] * box[3])
+height, width = image.shape[:2]
+chin_y = y + face_height
+available_below_face = height - chin_y
+crop_size = min(max(face_width * 4, face_height * 4),
+                min(width, available_below_face))
+if crop_size <= 0:
+    raise ValueError("Not enough image below the detected face for a body crop")
+center_x = x + face_width // 2
+crop_left = max(0, min(center_x - crop_size // 2, width - crop_size))
+crop_top = chin_y
+body_crop = image[crop_top:crop_top + crop_size,
+                  crop_left:crop_left + crop_size].copy()
+face_and_crop = image.copy()
+cv2.rectangle(face_and_crop, (x, y), (x + face_width, y + face_height),
+              (0, 255, 255), 2)
+cv2.rectangle(face_and_crop, (crop_left, crop_top),
+              (crop_left + crop_size, crop_top + crop_size),
+              (0, 255, 0), 2)
+show("3. Face and body crop boxes", face_and_crop)
+show("4. Face-guided body crop", body_crop)
+
+#4: This is the exact resized body crop passed to the model.
+small = cv2.resize(body_crop, (224, 224), interpolation=cv2.INTER_AREA)
+show("5. Resized body crop", small)
+
+#5: Prepare the resized crop for inference.
 rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
 base_tensor = torch.tensor(rgb).permute(2, 0, 1).float() / 255
-color_augmentation = ColorJitter(
-    brightness=0.15, contrast=0.15, saturation=0.15, hue=0.03
-)
-augmented_tensor = color_augmentation(base_tensor)
-show("3. Training augmentation preview", tensor_to_image(augmented_tensor))
-
-#5: Apply the same normalization used in data/dataset.py.
 image_tensor = normalize_image(base_tensor)
 model_input = image_tensor.unsqueeze(0)
-print("Model input shape:", tuple(model_input.shape))
-print("Normalized range: %.3f to %.3f" %
-      (image_tensor.min().item(), image_tensor.max().item()))
-show("4. Normalized image preview", tensor_to_image(denormalize_image(image_tensor)))
 
-#6
+#6: Run the model and show its prediction on the resized crop.
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 model = KeypointModel().to(device)
 model.load_state_dict(torch.load(model_file, map_location=device))
 model.eval()
 with torch.no_grad():
     normalized_points = model(model_input.to(device))[0].cpu().numpy().reshape(4, 2)
-show("5. Model keypoints", draw_points(small, normalized_points * 224))
+show("6. Model prediction", draw_points(small, normalized_points * 224))
 
 #7
-height, width = image.shape[:2]
-points = normalized_points * [width, height]
-show("6. Pixel keypoints", draw_points(image, points))
+points = normalized_points * crop_size
+points[:, 0] += crop_left
+points[:, 1] += crop_top
+show("7. Pixel keypoints", draw_points(image, points))
 
 #8
 if points.shape != (4, 2):
     raise ValueError("Model did not return 4 keypoints")
 if np.linalg.norm(points[1] - points[0]) == 0:
     raise ValueError("Shoulder points are the same")
-show("7. Validated keypoints", draw_points(image, points))
+show("8. Validated keypoints", draw_points(image, points))
 
 measurements = calculate_body_proportions(points.tolist())
-crop_size = min(image.shape[:2])
 measurements["shoulder_ratio"] = measurements["shoulder_width"] / crop_size
 
 with sizes_file.open() as file:
@@ -178,14 +192,14 @@ print("Hip fit:", fit["hip"])
 print("Overall result:", fit["recommendation"])
 
 result = draw_result(image, points, measurements, fit)
-show("8. Measurements", result)
+show("9. Measurements", result)
 
 #9: Overlay the shirt PNG using the predicted shoulder points.
 garment = load_garment(garment_file)
 final_output = overlay_garment(image.copy(), garment, points)
 final_output = draw_fit_status(final_output, shirt_size, fit)
 
-show("9. Final output with shirt overlay", final_output)
+show("10. Final output with shirt overlay", final_output)
 cv2.imwrite(str(output_file), final_output)
 cv2.destroyAllWindows()
 print("Saved to", output_file)
