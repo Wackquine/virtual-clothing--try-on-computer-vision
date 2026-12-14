@@ -1,5 +1,4 @@
 import json
-import random
 from pathlib import Path
 
 import cv2
@@ -53,14 +52,7 @@ class KeypointDataset(Dataset):
         points = points.reshape(4, 2)
 
         if self.split == "train":
-            # Moderate color changes help the model learn torso structure
-            # instead of memorizing clothing color or lighting.
             image = self.color_augmentation(image)
-
-            # The crop is already focused, so avoid random cropping.
-            if random.random() < 0.5:
-                image = torch.flip(image, [2])
-                points[:, 0] = 1 - points[:, 0]
 
         image = normalize_image(image)
         return image, points.reshape(8)

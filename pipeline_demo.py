@@ -196,7 +196,7 @@ show("9. Measurements", result)
 
 #9: Overlay the shirt PNG using the predicted shoulder points.
 garment = load_garment(garment_file)
-final_output = overlay_garment(image.copy(), garment, points)
+final_output = overlay_garment(image.copy(), garment, points, width_scale=2.1)
 final_output = draw_fit_status(final_output, shirt_size, fit)
 
 show("10. Final output with shirt overlay", final_output)

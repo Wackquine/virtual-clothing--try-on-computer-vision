@@ -7,6 +7,13 @@ class KeypointModel(nn.Module):
     def __init__(self):
         super().__init__()
 
+        self.register_buffer("anchors", torch.tensor([
+            0.75, 0.17,
+            0.25, 0.17,
+            0.70, 0.85,
+            0.35, 0.85,
+        ]))
+
         self.features = mobilenet_v2(
             weights=MobileNet_V2_Weights.DEFAULT
         ).features
@@ -22,7 +29,8 @@ class KeypointModel(nn.Module):
         )
 
     def forward(self, image):
-        return self.regression_head(self.features(image))
+        values = self.regression_head(self.features(image))
+        return self.anchors + 0.15 * (values - 0.5)
 
 
 def normalize_image(image):
