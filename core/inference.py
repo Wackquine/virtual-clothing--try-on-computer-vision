@@ -1,89 +1,78 @@
+import json
+import cv2
+import torch
 from pathlib import Path
 
-import cv2
-import mediapipe as mp
-import numpy as np
-import torch
-
+from core.body_proportions import calculate_body_proportions
+from core.fit_classifier import classify_fit
+from core.hud import draw_fit_hud
 from core.renderer import load_garment, overlay_garment
 from model.model import KeypointModel, normalize_image
 
 
-def main():
-    project = Path(__file__).resolve().parents[1]
-    model_file = project / "model" / "keypoint_model.pth"
-    garment = load_garment(project / "assets" / "shirt.png")
+project = Path(__file__).resolve().parents[1]
+model_file = project / "model" / "keypoint_model.pth"
+shirt_file = project / "assets" / "shirt.png"
+sizes_file = project / "assets" / "shirt_sizes.json"
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = KeypointModel().to(device)
-    model.load_state_dict(torch.load(model_file, map_location=device))
-    model.eval()
+shirt_size = input("Choose shirt size (small, medium, large): ").lower()
+with sizes_file.open() as file:
+    sizes = json.load(file)
+if shirt_size not in sizes:
+    raise ValueError("Choose small, medium, or large")
+shirt = sizes[shirt_size]
 
-    camera = cv2.VideoCapture(0)
-    if not camera.isOpened():
-        raise RuntimeError("Could not open camera")
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+model = KeypointModel().to(device)
+model.load_state_dict(torch.load(model_file, map_location=device))
+model.eval()
+garment = load_garment(shirt_file)
 
-    names = ["Left shoulder", "Right shoulder", "Left hip", "Right hip"]
-    pose = mp.solutions.pose.Pose(
-        static_image_mode=False,
-        model_complexity=1,
-        min_detection_confidence=0.6,
-        min_tracking_confidence=0.6,
-    )
+camera = cv2.VideoCapture(0)
+if not camera.isOpened():
+    raise RuntimeError("Could not open camera")
 
-    try:
-        while True:
-            success, frame = camera.read()
-            if not success:
-                break
+try:
+    while True:
+        success, camera_frame = camera.read()
+        if not success:
+            break
 
-            result = pose.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            points = []
-            if result.pose_landmarks:
-                landmarks = result.pose_landmarks.landmark
-                points = [landmarks[i] for i in (11, 12, 23, 24)]
-                if not all(point.visibility >= 0.6 for point in points):
-                    points = []
+        height, width = camera_frame.shape[:2]
+        crop_size = min(height, width)
+        left = (width - crop_size) // 2
+        top = (height - crop_size) // 2
+        frame = camera_frame[top:top + crop_size, left:left + crop_size].copy()
 
-            if points:
-                height, width = frame.shape[:2]
-                xs = [point.x * width for point in points]
-                ys = [point.y * height for point in points]
-                x = max(0, int(min(xs) - width * 0.12))
-                y = max(0, int(min(ys) - height * 0.12))
-                x2 = min(width, int(max(xs) + width * 0.12))
-                y2 = min(height, int(max(ys) + height * 0.12))
+        image = cv2.resize(frame, (256, 256))
+        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        image = torch.tensor(image).permute(2, 0, 1).float() / 255
+        image = normalize_image(image).unsqueeze(0).to(device)
 
-                crop = cv2.resize(frame[y:y2, x:x2], (256, 256))
-                crop = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
-                image = torch.from_numpy(crop).permute(2, 0, 1).float() / 255
-                image = normalize_image(image).unsqueeze(0).to(device)
+        with torch.no_grad():
+            points = model(image)[0].cpu().numpy().reshape(4, 2)
 
-                with torch.no_grad():
-                    points = model(image)[0].cpu().numpy().reshape(4, 2)
+        points[:, 0] *= crop_size
+        points[:, 1] *= crop_size
 
-                points[:, 0] = x + points[:, 0] * (x2 - x)
-                points[:, 1] = y + points[:, 1] * (y2 - y)
-                frame = overlay_garment(frame, garment, points)
-                cv2.rectangle(frame, (x, y), (x2, y2), (255, 180, 0), 2)
+        body = calculate_body_proportions(points.tolist())
+        body["shoulder_ratio"] = body["shoulder_width"] / crop_size
+        fit = classify_fit(body, shirt)
 
-                for point, name in zip(points, names):
-                    point = tuple(point.astype(int))
-                    cv2.circle(frame, point, 6, (0, 255, 0), -1)
-                    cv2.putText(frame, name, (point[0] + 8, point[1] - 8),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1)
-            else:
-                cv2.putText(frame, "No person detected", (20, 35),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+        if body["shoulder_width"] < crop_size * 0.15:
+            cv2.putText(frame, "Weak prediction - retrain model", (20, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+        else:
+            frame = overlay_garment(frame, garment, points)
+        for x, y in points.astype(int):
+            cv2.circle(frame, (x, y), 6, (0, 255, 0), -1)
+        cv2.putText(frame, "Size: " + shirt_size, (20, 165),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
+        frame = draw_fit_hud(frame, fit)
 
-            cv2.imshow("Keypoint Detection", frame)
-            if cv2.waitKey(1) & 0xFF == ord("q"):
-                break
-    finally:
-        camera.release()
-        pose.close()
-        cv2.destroyAllWindows()
-
-
-if __name__ == "__main__":
-    main()
+        cv2.imshow("Body Fit Demo - Press Q to quit", frame)
+        if cv2.waitKey(1) & 0xFF == ord("q"):
+            break
+finally:
+    camera.release()
+    cv2.destroyAllWindows()

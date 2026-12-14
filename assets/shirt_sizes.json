@@ -1,0 +1,23 @@
+{
+  "_comments": [
+    "The ranges below are ratios, not centimeters.",
+    "centimeters = pixels × reference centimeters ÷ reference pixels",
+    "Example: if a 40 cm reference measures 200 pixels, a 150 pixel shoulder width equals 150 * 40 / 200 = 30 cm.",
+    "The system cannot determine true centimeters from one image without a known reference scale or camera calibration."
+  ],
+  "small": {
+    "shoulder_ratio_range": [0.25, 0.45],
+    "torso_ratio_range": [1.00, 1.35],
+    "hip_ratio_range": [0.35, 0.55]
+  },
+  "medium": {
+    "shoulder_ratio_range": [0.40, 0.60],
+    "torso_ratio_range": [1.25, 1.65],
+    "hip_ratio_range": [0.50, 0.75]
+  },
+  "large": {
+    "shoulder_ratio_range": [0.55, 0.80],
+    "torso_ratio_range": [1.55, 2.00],
+    "hip_ratio_range": [0.70, 0.95]
+  }
+}

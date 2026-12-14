@@ -4,6 +4,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
+from torchvision.transforms import ColorJitter
 
 from core.body_proportions import calculate_body_proportions
 from model.model import KeypointModel, normalize_image
@@ -11,7 +12,9 @@ from model.model import KeypointModel, normalize_image
 
 project = Path(__file__).parent
 model_file = project / "model" / "keypoint_model.pth"
+#default_image = project / "data/processed/images_testing/camera/val/val_00000.jpg" 
 default_image = project / "data/processed/images/camera/val/val_00000.jpg"
+
 output_file = project / "pipeline_output.jpg"
 names = ["Left shoulder", "Right shoulder", "Left hip", "Right hip"]
 
@@ -57,6 +60,17 @@ def draw_result(image, points, measurements):
     return image
 
 
+def tensor_to_image(image_tensor):
+    image = image_tensor.detach().clamp(0, 1).permute(1, 2, 0).numpy()
+    return cv2.cvtColor((image * 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+
+
+def denormalize_image(image_tensor):
+    mean = image_tensor.new_tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
+    std = image_tensor.new_tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
+    return image_tensor * std + mean
+
+
 image_file = Path(sys.argv[1]) if len(sys.argv) > 1 else default_image
 image = cv2.imread(str(image_file))
 if image is None:
@@ -64,45 +78,74 @@ if image is None:
 if not model_file.exists():
     raise FileNotFoundError("Trained model not found")
 
+#1
 show("1. Input image", image)
 
-crop = image
-show("2. Already cropped image", crop)
 
-small = cv2.resize(crop, (256, 256))
+#3
+small = cv2.resize(image, (224, 224), interpolation=cv2.INTER_AREA)
+show("2. Resized image", small)
+
+#4: Augmentation is used during training, not during inference.
 rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-image_tensor = torch.tensor(rgb).permute(2, 0, 1).float() / 255
-image_tensor = normalize_image(image_tensor).unsqueeze(0)
-show("3. Preprocessed image", small)
+base_tensor = torch.tensor(rgb).permute(2, 0, 1).float() / 255
+color_augmentation = ColorJitter(
+    brightness=0.15, contrast=0.15, saturation=0.15, hue=0.03
+)
+augmented_tensor = color_augmentation(base_tensor)
+show("3. Training augmentation preview", tensor_to_image(augmented_tensor))
 
+#5: Apply the same normalization used in data/dataset.py.
+image_tensor = normalize_image(base_tensor)
+model_input = image_tensor.unsqueeze(0)
+print("Model input shape:", tuple(model_input.shape))
+print("Normalized range: %.3f to %.3f" %
+      (image_tensor.min().item(), image_tensor.max().item()))
+show("4. Normalized image preview", tensor_to_image(denormalize_image(image_tensor)))
+
+#6
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 model = KeypointModel().to(device)
 model.load_state_dict(torch.load(model_file, map_location=device))
 model.eval()
-
 with torch.no_grad():
-    normalized_points = model(image_tensor.to(device))[0].cpu().numpy().reshape(4, 2)
+    normalized_points = model(model_input.to(device))[0].cpu().numpy().reshape(4, 2)
+show("5. Model keypoints", draw_points(small, normalized_points * 224))
 
-show("4. Model keypoints", draw_points(small, normalized_points * 256))
-
-height, width = crop.shape[:2]
+#7
+height, width = image.shape[:2]
 points = normalized_points * [width, height]
-show("5. Pixel keypoints", draw_points(crop, points))
+show("6. Pixel keypoints", draw_points(image, points))
 
+#8
 if points.shape != (4, 2):
     raise ValueError("Model did not return 4 keypoints")
 if np.linalg.norm(points[1] - points[0]) == 0:
     raise ValueError("Shoulder points are the same")
-show("6. Validated keypoints", draw_points(crop, points))
+show("7. Validated keypoints", draw_points(image, points))
 
 measurements = calculate_body_proportions(points.tolist())
 print("Measurements:")
 for name, value in measurements.items():
     print(name, round(value, 4))
 
-result = draw_result(crop, points, measurements)
-show("7. Measurements", result)
+print("\nCalculation details:")
+print("Shoulder width = distance(left shoulder, right shoulder) = %.2f pixels" %
+      measurements["shoulder_width"])
+print("Hip width = distance(left hip, right hip) = %.2f pixels" %
+      measurements["hip_width"])
+print("Torso length = distance(shoulder center, hip center) = %.2f pixels" %
+      measurements["torso_length"])
+print("Torso ratio = torso length / shoulder width = %.2f / %.2f = %.4f" %
+      (measurements["torso_length"], measurements["shoulder_width"],
+       measurements["torso_ratio"]))
+print("Hip ratio = hip width / shoulder width = %.2f / %.2f = %.4f" %
+      (measurements["hip_width"], measurements["shoulder_width"],
+       measurements["hip_ratio"]))
+
+result = draw_result(image, points, measurements)
+show("8. Measurements", result)
 cv2.imwrite(str(output_file), result)
-show("8. Final output", result)
+show("9. Final output", result)
 cv2.destroyAllWindows()
 print("Saved to", output_file)

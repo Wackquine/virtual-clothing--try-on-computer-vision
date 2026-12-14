@@ -9,6 +9,7 @@ if split not in ("train", "val"):
     raise ValueError("Split must be train or val")
 
 folder = Path(__file__).parent / "processed"
+#image_folder = folder / "images" / "camera" / split
 image_folder = folder / "images_testing" / "camera" / split
 image_folder.mkdir(parents=True, exist_ok=True)
 
