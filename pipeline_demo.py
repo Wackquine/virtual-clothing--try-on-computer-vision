@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 
@@ -7,13 +8,18 @@ import torch
 from torchvision.transforms import ColorJitter
 
 from core.body_proportions import calculate_body_proportions
+from core.fit_classifier import classify_fit
 from model.model import KeypointModel, normalize_image
+from core.renderer import load_garment, overlay_garment
 
 
 project = Path(__file__).parent
 model_file = project / "model" / "keypoint_model.pth"
-#default_image = project / "data/processed/images_testing/camera/val/val_00000.jpg" 
-default_image = project / "data/processed/images/camera/val/val_00000.jpg"
+garment_file = project / "assets" / "shirt.png"
+sizes_file = project / "assets" / "shirt_sizes.json"
+shirt_size = "medium"
+default_image = project / "data/processed/images_testing/camera/val/testing_show.jpg" 
+#default_image = project / "data/processed/images/camera/val/testing_show.jpg"
 
 output_file = project / "pipeline_output.jpg"
 names = ["Left shoulder", "Right shoulder", "Left hip", "Right hip"]
@@ -36,7 +42,7 @@ def draw_points(image, points):
     return image
 
 
-def draw_result(image, points, measurements):
+def draw_result(image, points, measurements, fit):
     image = draw_points(image, points)
     shoulders = points[:2].astype(int)
     hips = points[2:].astype(int)
@@ -53,10 +59,24 @@ def draw_result(image, points, measurements):
         "Torso length: %.1f" % measurements["torso_length"],
         "Torso ratio: %.2f" % measurements["torso_ratio"],
         "Hip ratio: %.2f" % measurements["hip_ratio"],
+        "Shoulder: " + fit["shoulder"],
+        "Torso: " + fit["torso"],
+        "Hip: " + fit["hip"],
+        "Result: " + fit["recommendation"],
     ]
     for i, line in enumerate(text):
         cv2.putText(image, line, (20, 30 + i * 26),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
+    return image
+
+
+def draw_fit_status(image, shirt_size, fit):
+    """Show only the shirt overlay and a simple fit status."""
+    image = image.copy()
+    cv2.putText(image, "Shirt size: " + shirt_size, (20, 35),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+    cv2.putText(image, "Fit: " + fit["recommendation"], (20, 70),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
     return image
 
 
@@ -77,6 +97,8 @@ if image is None:
     raise FileNotFoundError("Input image not found")
 if not model_file.exists():
     raise FileNotFoundError("Trained model not found")
+if not garment_file.exists():
+    raise FileNotFoundError("Shirt PNG not found")
 
 #1
 show("1. Input image", image)
@@ -125,6 +147,13 @@ if np.linalg.norm(points[1] - points[0]) == 0:
 show("7. Validated keypoints", draw_points(image, points))
 
 measurements = calculate_body_proportions(points.tolist())
+crop_size = min(image.shape[:2])
+measurements["shoulder_ratio"] = measurements["shoulder_width"] / crop_size
+
+with sizes_file.open() as file:
+    sizes = json.load(file)
+fit = classify_fit(measurements, sizes[shirt_size])
+
 print("Measurements:")
 for name, value in measurements.items():
     print(name, round(value, 4))
@@ -142,10 +171,21 @@ print("Torso ratio = torso length / shoulder width = %.2f / %.2f = %.4f" %
 print("Hip ratio = hip width / shoulder width = %.2f / %.2f = %.4f" %
       (measurements["hip_width"], measurements["shoulder_width"],
        measurements["hip_ratio"]))
+print("\nShirt size:", shirt_size)
+print("Shoulder fit:", fit["shoulder"])
+print("Torso fit:", fit["torso"])
+print("Hip fit:", fit["hip"])
+print("Overall result:", fit["recommendation"])
 
-result = draw_result(image, points, measurements)
+result = draw_result(image, points, measurements, fit)
 show("8. Measurements", result)
-cv2.imwrite(str(output_file), result)
-show("9. Final output", result)
+
+#9: Overlay the shirt PNG using the predicted shoulder points.
+garment = load_garment(garment_file)
+final_output = overlay_garment(image.copy(), garment, points)
+final_output = draw_fit_status(final_output, shirt_size, fit)
+
+show("9. Final output with shirt overlay", final_output)
+cv2.imwrite(str(output_file), final_output)
 cv2.destroyAllWindows()
 print("Saved to", output_file)

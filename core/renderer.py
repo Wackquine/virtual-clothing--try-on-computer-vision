@@ -33,6 +33,14 @@ def overlay_garment(frame, garment, points, width_scale=1.45):
         points[1][1] - points[0][1],
         points[1][0] - points[0][0],
     ))
+    # The model may return the two shoulder points in either order.
+    # A reversed order produces an angle close to 180 degrees, which
+    # would turn the shirt upside down. Keep the overlay angle near 0.
+    if angle > 90:
+        angle -= 180
+    elif angle < -90:
+        angle += 180
+
     center = np.mean(points[:2], axis=0)
     x = round(center[0] - new_width / 2)
     y = round(center[1] - new_height * 0.12)
