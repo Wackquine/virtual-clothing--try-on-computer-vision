@@ -17,8 +17,8 @@ model_file = project / "model" / "keypoint_model.pth"
 garment_file = project / "assets" / "shirt.png"
 sizes_file = project / "assets" / "shirt_sizes.json"
 shirt_size = "medium"
-default_image = project / "data/processed/images_testing/camera/val/testing_show.jpg" 
-#default_image = project / "data/processed/images/camera/val/testing_show.jpg"
+#default_image = project / "data/processed/images_testing/camera/val/testing_showMedium.jpg" 
+default_image = project / "data/processed/images_testing/camera/val/testing_showLarge.jpg" 
 
 output_file = project / "pipeline_output.jpg"
 names = ["Left shoulder", "Right shoulder", "Left hip", "Right hip"]
@@ -196,7 +196,7 @@ show("9. Measurements", result)
 
 #9: Overlay the shirt PNG using the predicted shoulder points.
 garment = load_garment(garment_file)
-final_output = overlay_garment(image.copy(), garment, points, width_scale=2.1)
+final_output = overlay_garment(image.copy(), garment, points, width_scale=2.2)
 final_output = draw_fit_status(final_output, shirt_size, fit)
 
 show("10. Final output with shirt overlay", final_output)

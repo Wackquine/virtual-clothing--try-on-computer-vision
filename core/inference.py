@@ -46,6 +46,7 @@ if not camera.isOpened():
     raise RuntimeError("Could not open camera")
 
 try:
+    show_garment = True
     while True:
         ok, frame = camera.read()
         if not ok:
@@ -64,8 +65,11 @@ try:
                         (20, 75), cv2.FONT_HERSHEY_SIMPLEX, 0.65,
                         (0, 0, 255), 2)
             cv2.imshow("Body Fit Demo - Press Q to quit", display_frame)
-            if cv2.waitKey(1) & 0xFF == ord("q"):
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord("q"):
                 break
+            if key == ord("g"):
+                show_garment = not show_garment
             continue
 
         crop = get_body_crop(frame, found_faces)
@@ -90,18 +94,24 @@ try:
         if body["shoulder_width"] < size * .15:
             cv2.putText(frame, "Weak prediction", (20, 30),
                         cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 0, 255), 2)
-        else:
+        elif show_garment:
             frame = overlay_garment(frame, shirt, points)
 
         for x, y in points.astype(int):
             cv2.circle(frame, (x, y), 6, (0, 255, 0), -1)
         cv2.putText(frame, "Size: " + shirt_size, (20, 165),
                     cv2.FONT_HERSHEY_SIMPLEX, .65, (255, 255, 255), 2)
+        cv2.putText(frame, "Garment: " + ("ON" if show_garment else "OFF") + " (G)",
+                    (20, 195), cv2.FONT_HERSHEY_SIMPLEX, .6,
+                    (255, 255, 255), 2)
         frame = draw_fit_hud(frame, fit)
         cv2.imshow("Body Fit Demo - Press Q to quit", frame)
 
-        if cv2.waitKey(1) & 255 == ord("q"):
+        key = cv2.waitKey(1) & 255
+        if key == ord("q"):
             break
+        if key == ord("g"):
+            show_garment = not show_garment
 finally:
     camera.release()
     cv2.destroyAllWindows()
